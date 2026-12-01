@@ -1,0 +1,285 @@
+// Petit Vestir · modelos Prisma (v5). Los bloques generator y datasource los crea `prisma init`.
+// Nombres de modelos y campos = tablas y columnas del SQL (snake_case, singular).
+
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum rol_usuario {
+  admin
+  encargado
+}
+
+enum estado_pedido {
+  disponible
+  en_proceso
+  enviado
+  completado
+  cancelado
+  devuelto
+}
+
+// ============ USUARIOS DEL PANEL ============
+model usuario {
+  id            BigInt      @id @default(autoincrement())
+  nombre        String
+  email         String      @unique
+  password_hash String
+  rol           rol_usuario @default(encargado)
+  debe_cambiar_password Boolean @default(true)
+  activo        Boolean     @default(true)
+  creado_en     DateTime    @default(now()) @db.Timestamptz(6)
+
+  asignaciones pedido_asignacion[]
+  historial    pedido_historial_estado[]
+  devoluciones devolucion[]
+  notificaciones notificacion[]
+}
+
+// ============ UBICACIÓN Y ENVÍO ============
+model departamento {
+  id       Int      @id @default(autoincrement()) @db.SmallInt
+  nombre   String   @unique
+  ciudades ciudad[]
+}
+
+model ciudad {
+  id              Int       @id @default(autoincrement())
+  departamento_id Int       @db.SmallInt
+  nombre          String
+  departamento    departamento @relation(fields: [departamento_id], references: [id])
+  tarifa          tarifa_envio?
+  direcciones     direccion[]
+
+  @@unique([departamento_id, nombre])
+}
+
+model tarifa_envio {
+  id             Int     @id @default(autoincrement())
+  ciudad_id      Int     @unique
+  transportadora String  @default("Interrapidisimo")
+  precio         Decimal @db.Decimal(12, 2)
+  dias_min       Int     @db.SmallInt
+  dias_max       Int     @db.SmallInt
+  activo         Boolean @default(true)
+  ciudad         ciudad  @relation(fields: [ciudad_id], references: [id])
+}
+
+// ============ CLIENTES ============
+model cliente {
+  id                       BigInt    @id @default(autoincrement())
+  nombre                   String
+  numero_documento_cifrado String
+  numero_documento_hash    String    @unique
+  telefono                 String
+  tiene_whatsapp           Boolean   @default(true)
+  email                    String
+  acepta_mensajes          Boolean   @default(false)
+  acepta_mensajes_en       DateTime? @db.Timestamptz(6)
+  ultimo_pedido_en         DateTime  @default(now()) @db.Timestamptz(6)
+  anonimizado_en           DateTime? @db.Timestamptz(6)
+  creado_en                DateTime  @default(now()) @db.Timestamptz(6)
+
+  direcciones direccion[]
+  pedidos     pedido[]
+}
+
+model direccion {
+  id           BigInt   @id @default(autoincrement())
+  cliente_id   BigInt
+  ciudad_id    Int
+  direccion    String
+  barrio       String?
+  indicaciones String?
+  creado_en    DateTime @default(now()) @db.Timestamptz(6)
+
+  cliente cliente  @relation(fields: [cliente_id], references: [id], onDelete: Cascade)
+  ciudad  ciudad   @relation(fields: [ciudad_id], references: [id])
+  pedidos pedido[]
+
+  @@index([cliente_id])
+}
+
+// ============ CATÁLOGO ============
+model categoria {
+  id                 Int         @id @default(autoincrement())
+  categoria_padre_id Int?
+  nombre             String      @unique
+  slug               String      @unique
+  activa             Boolean     @default(true)
+  padre              categoria?  @relation("subcategorias", fields: [categoria_padre_id], references: [id])
+  hijas              categoria[] @relation("subcategorias")
+  productos          producto[]
+}
+
+model color {
+  id         Int    @id @default(autoincrement())
+  nombre     String @unique
+  hex        String? @db.Char(7)
+  variantes  producto_variante[]
+  imagenes   producto_imagen[]
+}
+
+model talla {
+  id        Int    @id @default(autoincrement())
+  nombre    String @unique
+  orden     Int    @default(0) @db.SmallInt
+  variantes producto_variante[]
+}
+
+model producto {
+  id           BigInt   @id @default(autoincrement())
+  categoria_id Int
+  nombre       String
+  slug         String   @unique
+  descripcion  String?
+  precio       Decimal  @db.Decimal(12, 2)
+  activo       Boolean  @default(true)
+  creado_en    DateTime @default(now()) @db.Timestamptz(6)
+
+  categoria categoria            @relation(fields: [categoria_id], references: [id])
+  variantes producto_variante[]
+  imagenes  producto_imagen[]
+
+  @@index([categoria_id])
+}
+
+model producto_variante {
+  id          BigInt  @id @default(autoincrement())
+  producto_id BigInt
+  color_id    Int
+  talla_id    Int
+  activa      Boolean @default(true)
+
+  producto producto @relation(fields: [producto_id], references: [id], onDelete: Cascade)
+  color    color    @relation(fields: [color_id], references: [id])
+  talla    talla    @relation(fields: [talla_id], references: [id])
+  items    pedido_item[]
+
+  @@unique([producto_id, color_id, talla_id])
+}
+
+model producto_imagen {
+  id          BigInt @id @default(autoincrement())
+  producto_id BigInt
+  color_id    Int?
+  url         String
+  orden       Int    @default(0) @db.SmallInt
+
+  producto producto @relation(fields: [producto_id], references: [id], onDelete: Cascade)
+  color    color?   @relation(fields: [color_id], references: [id])
+
+  @@index([producto_id])
+}
+
+model banner {
+  id         Int     @id @default(autoincrement())
+  imagen_url String
+  enlace     String?
+  orden      Int     @default(0) @db.SmallInt
+  activo     Boolean @default(true)
+}
+
+// ============ PEDIDOS ============
+// `total` y `subtotal` son columnas generadas: se crean a mano en la migración y la app nunca las escribe.
+model pedido {
+  id                 BigInt        @id @default(autoincrement()) // la migración reinicia la secuencia en 1872
+  codigo_publico     String        @unique
+  cliente_id         BigInt
+  direccion_id       BigInt
+  estado             estado_pedido @default(disponible)
+  comentario_cliente String?
+  numero_guia        String?
+  total_productos    Decimal       @db.Decimal(12, 2)
+  costo_envio        Decimal       @default(0) @db.Decimal(12, 2)
+  total              Decimal       @default(dbgenerated()) @db.Decimal(12, 2)
+  creado_en          DateTime      @default(now()) @db.Timestamptz(6)
+  completado_en      DateTime?     @db.Timestamptz(6)
+
+  cliente       cliente                   @relation(fields: [cliente_id], references: [id])
+  direccion     direccion                 @relation(fields: [direccion_id], references: [id])
+  items         pedido_item[]
+  asignaciones  pedido_asignacion[]
+  historial     pedido_historial_estado[]
+  devoluciones  devolucion[]
+  notificaciones notificacion[]
+
+  @@index([estado])
+  @@index([creado_en(sort: Desc)])
+  @@index([cliente_id])
+}
+
+model pedido_item {
+  id              BigInt  @id @default(autoincrement())
+  pedido_id       BigInt
+  variante_id     BigInt
+  cantidad        Int
+  precio_unitario Decimal @db.Decimal(12, 2)
+  subtotal        Decimal @default(dbgenerated()) @db.Decimal(12, 2)
+
+  pedido   pedido            @relation(fields: [pedido_id], references: [id], onDelete: Cascade)
+  variante producto_variante @relation(fields: [variante_id], references: [id])
+
+  @@index([pedido_id])
+}
+
+// El índice único parcial (una sola asignación abierta por pedido) va en la migración manual.
+model pedido_asignacion {
+  id          BigInt    @id @default(autoincrement())
+  pedido_id   BigInt
+  usuario_id  BigInt
+  tomado_en   DateTime  @default(now()) @db.Timestamptz(6)
+  liberado_en DateTime? @db.Timestamptz(6)
+
+  pedido  pedido  @relation(fields: [pedido_id], references: [id], onDelete: Cascade)
+  usuario usuario @relation(fields: [usuario_id], references: [id])
+
+  @@index([usuario_id])
+}
+
+model pedido_historial_estado {
+  id         BigInt        @id @default(autoincrement())
+  pedido_id  BigInt
+  estado     estado_pedido
+  usuario_id BigInt?
+  creado_en  DateTime      @default(now()) @db.Timestamptz(6)
+
+  pedido  pedido   @relation(fields: [pedido_id], references: [id], onDelete: Cascade)
+  usuario usuario? @relation(fields: [usuario_id], references: [id])
+
+  @@index([pedido_id])
+}
+
+model devolucion {
+  id             BigInt   @id @default(autoincrement())
+  pedido_id      BigInt
+  monto          Decimal  @db.Decimal(12, 2)
+  motivo         String?
+  registrado_por BigInt
+  creado_en      DateTime @default(now()) @db.Timestamptz(6)
+
+  pedido  pedido  @relation(fields: [pedido_id], references: [id])
+  usuario usuario @relation(fields: [registrado_por], references: [id])
+
+  @@index([pedido_id])
+}
+
+// Avisos manuales por WhatsApp: registra que un usuario abrió el mensaje listo para enviar.
+model notificacion {
+  id            BigInt        @id @default(autoincrement())
+  pedido_id     BigInt
+  estado_pedido estado_pedido
+  usuario_id    BigInt
+  creado_en     DateTime      @default(now()) @db.Timestamptz(6)
+
+  pedido  pedido  @relation(fields: [pedido_id], references: [id], onDelete: Cascade)
+  usuario usuario @relation(fields: [usuario_id], references: [id])
+
+  @@index([pedido_id])
+}
